@@ -1,155 +1,276 @@
-"""User interface menu system"""
+"""Menu system for S3 File Manager"""
+import sys
+from typing import Optional
+import re
 from ui.printer import Printer
 from ui.input_handler import InputHandler
 from core.executor import CommandExecutor
-from core.workspace import S3Workspace
 from ai.generator import CommandGenerator
-from commands.file_ops import ListCommand, ReadCommand, WriteCommand, DeleteCommand, MoveCommand
-from commands.stats import StatsCommand
-from commands.search import SearchCommand
+from commands.analytics_command import AnalyticsCommands
+from commands.command_inspector import CommandInspector
+from commands.memory_commands import MemoryCommands
 
 class Menu:
-    """Main menu system"""
+    """Main menu interface"""
     
-    def __init__(self, workspace: S3Workspace):
+    def __init__(self, workspace):
         self.workspace = workspace
-        self.executor = CommandExecutor(workspace)
-        self.generator = CommandGenerator()
         self.printer = Printer()
         self.input = InputHandler()
-        self.running = True
-    
-    async def run(self):
-        """Main menu loop"""
-        self.printer.header("S3 FILE MANAGER")
+        self.executor = CommandExecutor(workspace)
+        self.ai_generator = CommandGenerator()
+        self.ai_generator.set_workspace(workspace)
+        self.analytics = AnalyticsCommands(workspace)
+        self.memory = MemoryCommands(workspace)
+        self.inspector = CommandInspector()
         
-        while self.running:
-            self.printer.menu()
-            choice = self.input.get_choice()
-            await self._handle_choice(choice)
-    
-    async def _handle_choice(self, choice: str):
-        """Handle menu choices"""
-        handlers = {
-            '0': self._exit,
-            '1': self._list_files,
-            '2': self._ai_command,
-            '3': self._read_file,
-            '4': self._write_file,
-            '5': self._delete_file,
-            '6': self._rename_file,
-            '7': self._show_stats,
-            '8': self._search_files
+        # Add new special commands
+        self.special_commands = {
+            'inspect': self._handle_inspect,
+            'triggers': self._handle_show_triggers,
+            'debug': self._handle_debug_mode
         }
         
-        handler = handlers.get(choice)
-        if handler:
-            await handler()
-        else:
-            self.printer.error("Invalid choice")
+        self.debug_mode = False
+    
+    async def run(self):
+        """Run the main menu loop"""
+        self.printer.header("S3 FILE MANAGER")
+        self._show_welcome()
         
-        if self.running and choice != '0':
-            input("\n⏎ Press Enter...")
+        while True:
+            try:
+                user_input = self.input.get_input("📝 > ")
+                
+                if not user_input:
+                    continue
+                
+                should_continue = await self.process_command(user_input)
+                
+                if not should_continue:
+                    break
+                    
+            except KeyboardInterrupt:
+                self.printer.info("\nGoodbye!")
+                break
+            except EOFError:
+                self.printer.info("\nGoodbye!")
+                break
+            except Exception as e:
+                self.printer.error(f"Error: {str(e)}")
+                continue
     
-    async def _list_files(self):
-        """List files in S3"""
-        path = self.input.get_input("Path", "/s3/")
-        if not path:
-            path = "/s3/"
-        cmd = ListCommand().execute(path)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
+    async def process_command(self, command: str) -> bool:
+        """Process user input command"""
+        command = command.strip()
+        
+        if not command:
+            return True
+        
+        # Exit commands
+        if command.lower() in ['exit', 'quit', 'q', 'bye']:
+            self.printer.info("Goodbye! 👋")
+            return False
+        
+        # Help commands
+        if command.lower() in ['help', '?', 'h']:
+            self._show_help()
+            return True
+        
+        # ==== SPECIAL COMMANDS ====
+        # Check for special commands like inspect, triggers, debug
+        for cmd, handler in self.special_commands.items():
+            if command.lower().startswith(cmd):
+                await handler(command)
+                return True
+        
+        # ==== Check for Memory commands ====
+        memory_keywords = ['save memory', 'list memories', 'archive all', 
+                          'summarize cloud', 'search.*=', 'memory summary']
+        if any(re.search(kw, command.lower()) for kw in memory_keywords):
+            result = await self.memory.execute(command)
+            print(result)
+            return True
+        
+        # ==== Check for JSON operations ====
+        if self._is_json_operation(command):
+            return await self._process_ai_command(command)
+        
+        # ==== Analytics commands ====
+        if self._is_analytics_command(command):
+            self.printer.info("📊 Running analytics...")
+            try:
+                result = await self.analytics.execute(command)
+                print(result)
+                return True
+            except Exception as e:
+                self.printer.error(f"Analytics error: {str(e)}")
+                return True
+        
+        # ==== AI command generation ====
+        if self._is_ai_command(command):
+            return await self._process_ai_command(command)
+        
+        # ==== Direct shell command ====
+        if self._is_direct_command(command):
+            success, output = await self.executor.execute(command)
+            if success:
+                print(output if output else "✅ Done")
+            else:
+                self.printer.error(output)
+            return True
+        
+        # Unknown command
+        self.printer.warning("Unknown command. Type 'help' for available commands.")
+        return True
     
-    async def _ai_command(self):
-        """Generate and execute AI command"""
-        task = self.input.get_input("🎯 What to do? (natural language): ")
-        if not task:
+    # ============ SPECIAL COMMAND HANDLERS ============
+    
+    async def _handle_inspect(self, command: str):
+        """Handle inspect command"""
+        # Extract the command to inspect
+        parts = command.split(' ', 1)
+        if len(parts) < 2:
+            print("❌ Usage: inspect <command>")
+            print("   Example: inspect ls -la /s3/")
             return
         
-        self.printer.info("Generating command...")
-        cmd = await self.generator.generate(task)
+        cmd_to_inspect = parts[1]
+        result = self.inspector.explain(cmd_to_inspect)
+        print(result)
+    
+    async def _handle_show_triggers(self, command: str):
+        """Show all trigger keywords"""
+        result = self.inspector.show_all_triggers()
+        print(result)
+    
+    async def _handle_debug_mode(self, command: str):
+        """Toggle debug mode"""
+        self.debug_mode = not self.debug_mode
+        status = "ON" if self.debug_mode else "OFF"
+        print(f"🐛 Debug mode: {status}")
+        if self.debug_mode:
+            print("ℹ️ Commands will show inspection before execution")
+    
+    # ============ COMMAND DETECTION ============
+    
+    def _is_analytics_command(self, command: str) -> bool:
+        """Check if command is an analytics request"""
+        command_lower = command.lower()
+        analytics_keywords = ['summary', 'overview', 'status', 'stats',
+                              'duplicate', 'duplicates', 'copies',
+                              'cleanup', 'unused', 'old', 'analyze',
+                              'storage', 'insight', 'report']
+        return any(keyword in command_lower for keyword in analytics_keywords)
+    
+    def _is_ai_command(self, command: str) -> bool:
+        """Check if command should be handled by AI"""
+        command_lower = command.lower()
+        ai_keywords = ['find', 'list', 'delete', 'move', 'copy', 'create', 
+                       'show', 'download', 'upload', 'search', 'make', 
+                       'remove', 'rename', 'mkdir', 'rmdir', 'cat', 
+                       'head', 'tail', 'grep', 'sort', 'uniq', 
+                       'summarize', 'analyze', 'read', 'write', 'edit',
+                       'modify', 'update', 'view', 'add', 'change', 'set']
+        return any(keyword in command_lower for keyword in ai_keywords)
+    
+    def _is_json_operation(self, command: str) -> bool:
+        """Check if command involves JSON operations"""
+        command_lower = command.lower()
+        has_json_file = re.search(r'[^\s]+\.json', command_lower)
+        if not has_json_file:
+            return False
         
-        if not cmd or cmd.startswith("echo 'Error"):
-            self.printer.error("Failed to generate command")
-            return
+        op_keywords = ['add', 'remove', 'delete', 'update', 'change', 'set', 'edit', 'modify']
+        return any(kw in command_lower for kw in op_keywords)
+    
+    def _is_direct_command(self, command: str) -> bool:
+        """Check if command is a direct shell command"""
+        return True
+    
+    # ============ COMMAND PROCESSORS ============
+    
+    async def _process_ai_command(self, command: str) -> bool:
+        """Process an AI command"""
+        # If debug mode is on, show inspection
+        if self.debug_mode:
+            inspection = self.inspector.explain(command)
+            print(inspection)
+            if not self.input.get_yes_no("Continue with AI processing"):
+                return True
         
-        success, result = await self.executor.execute(cmd)
-        if success:
-            self.printer.result(result)
-        else:
-            self.printer.error(result)
+        self.printer.info("🤖 Generating command with AI...")
+        try:
+            generated = await self.ai_generator.generate(command)
+            
+            self.printer.command_preview(generated)
+            
+            if self.input.get_yes_no("Execute this command"):
+                success, output = await self.executor.execute(generated, confirm=False)
+                if success:
+                    print(output if output else "✅ Command executed successfully")
+                else:
+                    self.printer.error(output)
+        except Exception as e:
+            self.printer.error(f"AI error: {str(e)}")
+        return True
     
-    async def _read_file(self):
-        """Read a file"""
-        path = self.input.get_path("📖 File path: ")
-        if not path:
-            return
-        cmd = ReadCommand().execute(path)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
+    # ============ UI HELPERS ============
     
-    async def _write_file(self):
-        """Write content to a file"""
-        path = self.input.get_path("📝 File path: ")
-        if not path:
-            return
-        content = self.input.get_input("📝 Content: ")
-        if not content:
-            self.printer.warning("No content provided")
-            return
-        cmd = WriteCommand().execute(path, content)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
+    def _show_welcome(self):
+        """Show welcome message"""
+        print("""
+💡 Try these commands:
+  • "inspect: ls -la /s3/" - See what triggers a command
+  • "triggers" - Show all trigger keywords
+  • "debug" - Toggle debug mode
+  • "Show summary" - Storage analytics
+  • "ai: List all PDF files" - Explicit AI command
+  • "ls -la /s3/" - Direct shell command
+  • "help" - Show full help menu
+""")
     
-    async def _delete_file(self):
-        """Delete a file"""
-        path = self.input.get_path("🗑️ File path: ")
-        if not path:
-            return
-        
-        if not self.input.get_confirmation(f"Delete {path}", "yes"):
-            self.printer.info("Cancelled")
-            return
-        
-        cmd = DeleteCommand().execute(path)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
-    
-    async def _rename_file(self):
-        """Rename/move a file"""
-        old = self.input.get_path("Current path: ")
-        if not old:
-            return
-        new = self.input.get_path("New path: ")
-        if not new:
-            return
-        
-        cmd = MoveCommand().execute(old, new)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
-    
-    async def _show_stats(self):
-        """Show statistics"""
-        path = self.input.get_input("Path", "/s3/")
-        if not path:
-            path = "/s3/"
-        cmd = StatsCommand().execute(path)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
-    
-    async def _search_files(self):
-        """Search for content"""
-        pattern = self.input.get_input("🔍 Search term: ")
-        if not pattern:
-            return
-        path = self.input.get_input("Path", "/s3/")
-        if not path:
-            path = "/s3/"
-        cmd = SearchCommand().execute(pattern, path)
-        result = await self.executor.quick_execute(cmd)
-        self.printer.result(result)
-    
-    async def _exit(self):
-        """Exit the application"""
-        self.printer.info("Goodbye!")
-        self.running = False
+    def _show_help(self):
+        """Show comprehensive help menu"""
+        help_text = """
+╔══════════════════════════════════════════════════════════════╗
+║                    AVAILABLE COMMANDS                       ║
+╚══════════════════════════════════════════════════════════════╝
+
+🔍 COMMAND INSPECTION (NEW!)
+  ────────────────────────────────────────────────────────────
+  • "inspect: <command>" - See what triggers the command
+  • "triggers" - Show all trigger keywords
+  • "debug" - Toggle debug mode
+
+🤖 AI COMMANDS
+  ────────────────────────────────────────────────────────────
+  • Direct: "ai: List all JSON files"
+  • Natural: "Find all PDF files"
+  • Natural: "Delete old log files"
+  • Natural: "Analyze file: config.json"
+
+📊 ANALYTICS COMMANDS
+  ────────────────────────────────────────────────────────────
+  • "Show summary" - Storage overview
+  • "Find duplicates" - Find duplicate files
+  • "Cleanup" - Cleanup suggestions
+  • "Analyze file: data.csv" - File analysis
+
+📚 MEMORY COMMANDS (NEW!)
+  ────────────────────────────────────────────────────────────
+  • "save memory <id>: <content>" - Save a memory
+  • "list memories" - List all memories
+  • "archive all" - Archive to cloud (JSONL)
+  • "summarize cloud" - AI-summarize cloud memories
+  • "search key=value" - Search memories
+
+💻 DIRECT SHELL COMMANDS
+  ────────────────────────────────────────────────────────────
+  • "ls -la /s3/" - List files
+  • "cat /s3/file.txt" - View file
+  • "find /s3/ -name '*.pdf'" - Search
+
+💡 TIP: Use "inspect: <command>" to see how your command will be handled!
+"""
+        print(help_text)

@@ -1,22 +1,10 @@
 """Commands package"""
-from .base import Command
-from .file_ops import (
-    ListCommand,
-    ReadCommand,
-    WriteCommand,
-    DeleteCommand,
-    MoveCommand
-)
-from .stats import StatsCommand
-from .search import SearchCommand
+from .analytics_command import AnalyticsCommands
+from .memory_commands import MemoryCommands
+from .command_inspector import CommandInspector
 
 __all__ = [
-    'Command',
-    'ListCommand',
-    'ReadCommand',
-    'WriteCommand',
-    'DeleteCommand',
-    'MoveCommand',
-    'StatsCommand',
-    'SearchCommand'
+    'AnalyticsCommands',
+    'MemoryCommands',
+    'CommandInspector'
 ]
