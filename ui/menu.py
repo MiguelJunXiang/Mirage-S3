@@ -77,26 +77,30 @@ class Menu:
             self._show_help()
             return True
         
-        # ==== SPECIAL COMMANDS ====
-        # Check for special commands like inspect, triggers, debug
+        # ===== AI COMMANDS - CHECK FIRST =====
+        if self._is_ai_command(command):
+            return await self._process_ai_command(command)
+        
+        # ===== Now check built-in commands =====
+        # Check for special commands
         for cmd, handler in self.special_commands.items():
             if command.lower().startswith(cmd):
                 await handler(command)
                 return True
         
-        # ==== Check for Memory commands ====
+        # Check for Memory commands
         memory_keywords = ['save memory', 'list memories', 'archive all', 
-                          'summarize cloud', 'search.*=', 'memory summary']
+                        'summarize cloud', 'search.*=', 'memory summary']
         if any(re.search(kw, command.lower()) for kw in memory_keywords):
             result = await self.memory.execute(command)
             print(result)
             return True
         
-        # ==== Check for JSON operations ====
+        # Check for JSON operations
         if self._is_json_operation(command):
             return await self._process_ai_command(command)
         
-        # ==== Analytics commands ====
+        # Analytics commands
         if self._is_analytics_command(command):
             self.printer.info("📊 Running analytics...")
             try:
@@ -107,11 +111,7 @@ class Menu:
                 self.printer.error(f"Analytics error: {str(e)}")
                 return True
         
-        # ==== AI command generation ====
-        if self._is_ai_command(command):
-            return await self._process_ai_command(command)
-        
-        # ==== Direct shell command ====
+        # Direct shell command
         if self._is_direct_command(command):
             success, output = await self.executor.execute(command)
             if success:
